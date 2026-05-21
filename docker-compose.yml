@@ -1,0 +1,107 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-proxy_server}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-proxy_server}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "${MAILPIT_WEB_PORT:-8025}:8025"
+
+  backend:
+    build:
+      context: ./backend
+    environment:
+      PROXY_PROJECT_NAME: ${PROXY_PROJECT_NAME:-Proxy Server}
+      PROXY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-proxy_server}
+      PROXY_ACCESS_TOKEN_SECRET: ${PROXY_ACCESS_TOKEN_SECRET:-change-me-to-a-long-random-secret}
+      PROXY_ALGORITHM: ${PROXY_ALGORITHM:-HS256}
+      PROXY_ACCESS_TOKEN_EXPIRE_MINUTES: ${PROXY_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
+      PROXY_ACTIVATION_KEY_EXPIRE_HOURS: ${PROXY_ACTIVATION_KEY_EXPIRE_HOURS:-24}
+      PROXY_REDIS_URL: redis://redis:6379/0
+      PROXY_CELERY_BROKER_URL: redis://redis:6379/0
+      PROXY_CELERY_RESULT_BACKEND: redis://redis:6379/0
+      PROXY_SMTP_HOST: ${PROXY_SMTP_HOST:-mailpit}
+      PROXY_SMTP_PORT: ${PROXY_SMTP_PORT:-1025}
+      PROXY_SMTP_USERNAME: ${PROXY_SMTP_USERNAME:-}
+      PROXY_SMTP_PASSWORD: ${PROXY_SMTP_PASSWORD:-}
+      PROXY_SMTP_FROM_EMAIL: ${PROXY_SMTP_FROM_EMAIL:-no-reply@proxy.local}
+      PROXY_SMTP_USE_TLS: ${PROXY_SMTP_USE_TLS:-false}
+      PROXY_SMTP_USE_SSL: ${PROXY_SMTP_USE_SSL:-false}
+      PROXY_CORS_ORIGINS: ${PROXY_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  celery:
+    build:
+      context: ./backend
+    command: celery -A app.tasks.celery_app.celery_app worker --loglevel=info --pool=solo
+    environment:
+      PROXY_PROJECT_NAME: ${PROXY_PROJECT_NAME:-Proxy Server}
+      PROXY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-proxy_server}
+      PROXY_ACCESS_TOKEN_SECRET: ${PROXY_ACCESS_TOKEN_SECRET:-change-me-to-a-long-random-secret}
+      PROXY_ALGORITHM: ${PROXY_ALGORITHM:-HS256}
+      PROXY_ACCESS_TOKEN_EXPIRE_MINUTES: ${PROXY_ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
+      PROXY_ACTIVATION_KEY_EXPIRE_HOURS: ${PROXY_ACTIVATION_KEY_EXPIRE_HOURS:-24}
+      PROXY_REDIS_URL: redis://redis:6379/0
+      PROXY_CELERY_BROKER_URL: redis://redis:6379/0
+      PROXY_CELERY_RESULT_BACKEND: redis://redis:6379/0
+      PROXY_SMTP_HOST: ${PROXY_SMTP_HOST:-mailpit}
+      PROXY_SMTP_PORT: ${PROXY_SMTP_PORT:-1025}
+      PROXY_SMTP_USERNAME: ${PROXY_SMTP_USERNAME:-}
+      PROXY_SMTP_PASSWORD: ${PROXY_SMTP_PASSWORD:-}
+      PROXY_SMTP_FROM_EMAIL: ${PROXY_SMTP_FROM_EMAIL:-no-reply@proxy.local}
+      PROXY_SMTP_USE_TLS: ${PROXY_SMTP_USE_TLS:-false}
+      PROXY_SMTP_USE_SSL: ${PROXY_SMTP_USE_SSL:-false}
+      PROXY_CORS_ORIGINS: ${PROXY_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://127.0.0.1:8000/api}
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
